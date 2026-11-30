@@ -326,6 +326,30 @@ public static class WidgetTreeEditor
         return index;
     }
 
+    private static int NextGridRow(UAsset asset, ArrayPropertyData slots, int parentIndex)
+    {
+        var nextRow = 0;
+        foreach (var item in slots.Value)
+        {
+            if (item is not ObjectPropertyData { Value: { Index: > 0 } } reference)
+                throw new InvalidOperationException("The grid contains an invalid slot reference.");
+            var slot = Normal(asset, reference.Value.Index);
+            if (slot.GetClassTypeForAncestry(asset, out _)?.ToString() != "GridSlot" ||
+                slot.OuterIndex?.Index != parentIndex || Property<ObjectPropertyData>(slot, "Parent").Value.Index != parentIndex)
+                throw new InvalidOperationException("The panel contains a slot that does not belong to this grid.");
+
+            int ReadInt(string name, int defaultValue) =>
+                slot.Data.OfType<IntPropertyData>().SingleOrDefault(p => p.Name.ToString() == name)?.Value ?? defaultValue;
+
+            var row = ReadInt("Row", 0);
+            var span = ReadInt("RowSpan", 1);
+            if (row < 0 || span < 1)
+                throw new InvalidOperationException("The grid contains an invalid row or row span.");
+            nextRow = Math.Max(nextRow, checked(row + span));
+        }
+        return nextRow;
+    }
+
     private static (int Widget, int Slot) Duplicate(UAsset asset, int index, string name, bool bound)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Contains('.') || name.Contains('/') || name.Contains('\\'))
@@ -343,7 +367,7 @@ public static class WidgetTreeEditor
         var parentIndex = Property<ObjectPropertyData>(slot, "Parent").Value.Index;
         var parent = Normal(asset, parentIndex);
         var parentClass = parent.GetClassTypeForAncestry(asset, out _)?.ToString();
-        if (parentClass is not ("VerticalBox" or "HorizontalBox" or "CanvasPanel" or "Overlay"))
+        if (parentClass is not ("VerticalBox" or "HorizontalBox" or "CanvasPanel" or "Overlay" or "GridPanel"))
             throw new InvalidOperationException("The parent must be a supported multi-child panel.");
         if (Property<ObjectPropertyData>(slot, "Content").Value.Index != index || slot.OuterIndex?.Index != parentIndex)
             throw new InvalidOperationException("Widget, slot and parent references do not agree.");
@@ -360,8 +384,21 @@ public static class WidgetTreeEditor
         if (asset.DependsMap != null && asset.DependsMap.Count != asset.Exports.Count)
             throw new InvalidOperationException("The dependency map does not match the export table.");
 
+        var gridRow = parentClass == "GridPanel" ? NextGridRow(asset, slots, parentIndex) : (int?)null;
         var newWidget = Copy(widget);
         var newSlot = Copy(slot);
+        if (gridRow is { } row)
+        {
+            var rowProperty = newSlot.Data.OfType<IntPropertyData>().SingleOrDefault(p => p.Name.ToString() == "Row");
+            if (rowProperty == null)
+            {
+                asset.AddNameReference(new FString("Row"));
+                rowProperty = new IntPropertyData(FName.FromString(asset, "Row"));
+                newSlot.Data.Add(rowProperty);
+            }
+            rowProperty.Value = row;
+            rowProperty.IsZero = false;
+        }
         var widgetIndex = asset.Exports.Count + 1;
         var newSlotIndex = widgetIndex + 1;
         asset.AddNameReference(new FString(name));
