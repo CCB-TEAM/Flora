@@ -6,6 +6,8 @@ using FModel.BlueprintGraph;
 using FModel.BlueprintGraph.Nodes;
 using FModel.Framework.BlueprintEditing;
 using FModel.ViewModels;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using static FModel.BlueprintGraph.Engine.EngineBPData;
 using static FModel.BlueprintGraph.Engine.EngineEnums;
 
@@ -120,9 +122,34 @@ public static class GraphText
     }
 
     /// <summary>The graph (or a part of it) as text. <paramref name="selection"/> null: every node.</summary>
-    public static string Describe(BlueprintViewerViewModel viewer, BlueprintGraphResult result, string functionLabel, string filter, int skip, int take, Selection selection = null)
+    public static string Describe(BlueprintViewerViewModel viewer, BlueprintGraphResult result, string functionLabel, string filter, int skip, int take, Selection selection = null, bool readable = false)
     {
         var graph = result.Graph;
+        var nodes = FilteredNodes(graph, filter, selection);
+        var sb = new StringBuilder();
+        sb.AppendLine($"graph of {functionLabel} (bytecode function {result.FunctionName}): " + (selection?.Description ?? $"{graph.Nodes.Count} nodes") +
+                      (result.IsBytecodeComplete ? "" : "  WARNING: bytecode incomplete, editing is disabled") +
+                      (result.Result.HasCriticalErrors ? "  WARNING: decompilation failed partly" : ""));
+        if (readable)
+        {
+            var sources = viewer.Context.SignatureJmaps;
+            sb.AppendLine("Source: reconstructed from cooked bytecode. JMap: " +
+                (sources.Count > 0 ? string.Join(", ", sources.Select(j => System.IO.Path.GetFileName(j.SourcePath))) : "not loaded; unknown signatures may be inferred."));
+            foreach (var problem in result.Result.Problems.Where(p => p.IsCritical).Take(3))
+                sb.AppendLine($"  {problem.Message}");
+        }
+        if (!string.IsNullOrWhiteSpace(filter))
+            sb.AppendLine($"{nodes.Count} node(s) match '{filter}'");
+        var page = nodes.Skip(skip).Take(take).ToList();
+        foreach (var (node, index, depth) in page)
+            AppendNode(sb, viewer, graph, node, index, selection == null ? null : depth, readable);
+        if (skip + page.Count < nodes.Count)
+            sb.AppendLine($"... {nodes.Count - skip - page.Count} more node(s): call again with skip={skip + page.Count}");
+        return sb.ToString();
+    }
+
+    private static List<(BPNode node, int index, int depth)> FilteredNodes(BPGraph graph, string filter, Selection selection)
+    {
         var nodes = (selection?.Nodes.Select(o => (o.Node, Index: graph.Nodes.IndexOf(o.Node), o.Depth)) ?? graph.Nodes.Select((node, index) => (node, index, 0)))
             .Select(o => (node: o.Item1, index: o.Item2, depth: o.Item3)).Where(o => o.index >= 0).ToList();
         if (!string.IsNullOrWhiteSpace(filter))
@@ -134,19 +161,93 @@ public static class GraphText
                 : nodes.Where(o => Matches(o.node, filter)).ToList();
         }
 
-        var sb = new StringBuilder();
-        sb.AppendLine($"graph of {functionLabel} (bytecode function {result.FunctionName}): " + (selection?.Description ?? $"{graph.Nodes.Count} nodes") +
-                      (result.IsBytecodeComplete ? "" : "  WARNING: bytecode incomplete, editing is disabled") +
-                      (result.Result.HasCriticalErrors ? "  WARNING: decompilation failed partly" : ""));
-        if (!string.IsNullOrWhiteSpace(filter))
-            sb.AppendLine($"{nodes.Count} node(s) match '{filter}'");
-        var page = nodes.Skip(skip).Take(take).ToList();
-        foreach (var (node, index, depth) in page)
-            AppendNode(sb, viewer, graph, node, index, selection == null ? null : depth);
-        if (skip + page.Count < nodes.Count)
-            sb.AppendLine($"... {nodes.Count - skip - page.Count} more node(s): call again with skip={skip + page.Count}");
-        return sb.ToString();
+        return nodes;
     }
+
+    public static string DescribeJson(BlueprintViewerViewModel viewer, BlueprintGraphResult result, string label,
+        string filter, int skip, int take, Selection selection, int limit)
+    {
+        var graph = result.Graph;
+        var nodes = FilteredNodes(graph, filter, selection);
+        var sources = viewer.Context.SignatureJmaps;
+        var page = new JArray();
+        var response = new JObject
+        {
+            ["source"] = "cooked-bytecode",
+            ["entry"] = label,
+            ["function"] = result.FunctionName,
+            ["scope"] = selection?.Description,
+            ["bytecodeComplete"] = result.IsBytecodeComplete,
+            ["decompilationComplete"] = result.Result.IsSuccessful,
+            ["jmapSources"] = JArray.FromObject(sources.Select(j => System.IO.Path.GetFileName(j.SourcePath))),
+            ["problems"] = JArray.FromObject(result.Result.Problems.Take(5).Select(p =>
+                new { severity = p.IsCritical ? "error" : "warning", message = p.Message })),
+            ["total"] = nodes.Count,
+            ["skip"] = skip,
+            ["nextSkip"] = null,
+            ["nodes"] = page,
+        };
+        var remaining = limit - response.ToString(Formatting.None).Length - 32;
+        foreach (var (node, index, depth) in nodes.Skip(skip).Take(take))
+        {
+            var owner = node.DefinitionOwner;
+            var member = node.DefinitionMember;
+            var signature = node.IsSignatureInferred ? "inferred" :
+                owner != null && member != null && sources.Any(j => j.FindFunctionData(owner, member) != null)
+                    ? "jmap" : null;
+            var item = JObject.FromObject(new
+            {
+                id = $"N{index}",
+                node = NodeLabel(node),
+                ueClass = node.NodeType,
+                owner,
+                member,
+                signature,
+                execStep = selection == null ? (int?)null : depth,
+                pure = node.Pure,
+                instruction = node.NodeInstr is { } instr ? new { offset = instr.StatementIndex, end = instr.EndIndex, opcode = instr.Token.ToString() } : null,
+                inputs = node.Input.Select(p => Pin(p)),
+                outputs = node.Output.Select(p => Pin(p)),
+            }, JsonSerializer.Create(new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore }));
+            var size = item.ToString(Formatting.None).Length + 1;
+            if (size > remaining)
+            {
+                if (page.Count == 0)
+                    throw new AgentToolException($"N{index} exceeds the JSON response limit; narrow the graph or read this node in flow format.");
+                break;
+            }
+            page.Add(item);
+            remaining -= size;
+        }
+        if (skip + page.Count < nodes.Count)
+            response["nextSkip"] = skip + page.Count;
+        return response.ToString(Formatting.None);
+
+        object Pin(GraphPin pin)
+        {
+            var literal = EnumLiteral(viewer, pin);
+            return new
+            {
+                id = PinId(graph, pin),
+                name = pin.PinName,
+                label = pin.PinFriendlyName,
+                type = DescribeType(pin.Property?.PinType ?? pin.PinType),
+                value = pin.IsInput && !pin.IsConnected && !string.IsNullOrEmpty(pin.Value) ? pin.Value : null,
+                enumMember = literal?.Name,
+                enumValue = literal?.Value,
+                hidden = pin.IsHidden,
+                edited = pin.IsEdited,
+                links = pin.LinkedTo.Select(p => PinId(graph, p)),
+                entryOffset = pin.EntryPoint,
+                argumentOffset = pin.ArgumentExpression?.StatementIndex,
+                variableOffset = pin.SourceExpression?.StatementIndex,
+                constantOffsets = pin.SourceConstants.Select(c => c.StatementIndex),
+            };
+        }
+    }
+
+    private static string NodeLabel(BPNode node) =>
+        !string.IsNullOrWhiteSpace(node.Name) ? node.Name : node.DefinitionMember ?? node.NodeType;
 
     private static bool Matches(BPNode node, string term)
     {
@@ -155,9 +256,17 @@ public static class GraphText
                node.Input.Concat(node.Output).Any(p => Contains(p.PinFriendlyName) || Contains(p.PinName) || p.IsInput && Contains(p.Value));
     }
 
-    private static void AppendNode(StringBuilder sb, BlueprintViewerViewModel viewer, BPGraph graph, BPNode node, int index, int? depth = null)
+    private static void AppendNode(StringBuilder sb, BlueprintViewerViewModel viewer, BPGraph graph, BPNode node, int index, int? depth = null, bool readable = false)
     {
-        sb.Append($"N{index} {node.NodeType} \"{node.Name}\"");
+        if (readable)
+        {
+            sb.Append($"N{index} {NodeLabel(node)}");
+            if (node.DefinitionOwner is { } owner && node.DefinitionMember is { } member)
+                sb.Append($"  [{owner}.{member}]");
+            sb.Append($"  ({node.NodeType})");
+        }
+        else
+            sb.Append($"N{index} {node.NodeType} \"{node.Name}\"");
         if (depth != null)
             sb.Append($" [exec step {depth}]");
         if (node.NodeInstr is { } instr)
@@ -167,17 +276,48 @@ public static class GraphText
         sb.AppendLine();
 
         for (var i = 0; i < node.Input.Count; i++)
-            AppendPin(sb, viewer, graph, node.Input[i], $"i{i}");
+            AppendPin(sb, viewer, graph, node.Input[i], $"i{i}", readable);
         for (var i = 0; i < node.Output.Count; i++)
-            AppendPin(sb, viewer, graph, node.Output[i], $"o{i}");
+            AppendPin(sb, viewer, graph, node.Output[i], $"o{i}", readable);
     }
 
-    private static void AppendPin(StringBuilder sb, BlueprintViewerViewModel viewer, BPGraph graph, GraphPin pin, string id)
+    private static (string Name, long Value)? EnumLiteral(BlueprintViewerViewModel viewer, GraphPin pin)
+    {
+        var type = pin.Property?.PinType ?? pin.PinType;
+        if (!pin.IsInput || pin.IsConnected ||
+            type.PinCategory is not (PinType.Enum or PinType.Byte) ||
+            string.IsNullOrEmpty(type.PinSubCategoryObject) || type.PinSubCategoryObject == None ||
+            string.IsNullOrEmpty(pin.Value))
+            return null;
+
+        var data = viewer.Context.Signatures.TryFindEnum(type.PinSubCategoryObject);
+        if (data == null)
+            return null;
+
+        static string ShortName(string name)
+        {
+            var separator = name.LastIndexOf("::", StringComparison.Ordinal);
+            return separator < 0 ? name : name[(separator + 2)..];
+        }
+
+        var isNumber = long.TryParse(pin.Value, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var value);
+        var matches = data.Elements.Where(pair => isNumber
+            ? pair.Value == value
+            : string.Equals(pair.Key, pin.Value, StringComparison.Ordinal) ||
+              string.Equals(ShortName(pair.Key), pin.Value, StringComparison.Ordinal)).ToArray();
+        return matches.Length == 1 ? (ShortName(matches[0].Key), matches[0].Value) : null;
+    }
+
+    private static void AppendPin(StringBuilder sb, BlueprintViewerViewModel viewer, BPGraph graph, GraphPin pin, string id, bool readable)
     {
         var type = pin.Property?.PinType ?? pin.PinType;
         sb.Append($"  {id} {pin.PinFriendlyName ?? pin.PinName}: {DescribeType(type)}");
         if (pin.IsInput && !pin.IsConnected && !string.IsNullOrEmpty(pin.Value))
-            sb.Append($" = {Quote(pin.Value)}");
+        {
+            var member = readable ? EnumLiteral(viewer, pin) : null;
+            sb.Append(member is { } resolved ? $" = {resolved.Name} ({resolved.Value})" : $" = {Quote(pin.Value)}");
+        }
 
         var flags = new List<string>();
         if (pin.IsHidden) flags.Add("hidden");
