@@ -49,6 +49,7 @@ public class BlueprintGraphContext
 {
     public ISignatureProvider Signatures;
     public BlueprintGraphOptions Options;
+    public IReadOnlyList<JmapData> SignatureJmaps { get; init; } = [];
 
     public BlueprintGraphContext(ISignatureProvider signatures, BlueprintGraphOptions? options = null)
     {

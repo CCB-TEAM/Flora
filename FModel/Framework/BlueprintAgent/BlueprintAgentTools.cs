@@ -447,7 +447,7 @@ public static class BlueprintAgentTools
         new()
         {
             Name = "get_graph",
-            Description = "The decompiled node graph of an event or function as text. All events of a blueprint share one big graph (the ubergraph, thousands of nodes): " +
+            Description = "The reconstructed UE graph of an event or function. Defaults to a readable flow with UE member names, named pins and connections; format=json returns structured nodes and pins and format=text gives the legacy listing. All events of a blueprint share one big graph (the ubergraph, thousands of nodes): " +
                           "for an event this returns only the nodes reachable from the event's start (scope=event, the default), in execution order with their exec step; " +
                           "scope=all returns the whole graph, scope=around with 'node' returns the neighbourhood of one node (radius exec steps, direction down/up/both). 'depth' limits the exec steps. " +
                           "Nodes are N<i>, pins N<i>.i<n> (inputs) / N<i>.o<n> (outputs). " +
@@ -460,12 +460,21 @@ public static class BlueprintAgentTools
                 ("direction", Enum("Follow execution wires down (what runs after), up (what runs before) or both (default down)", "down", "up", "both"), false),
                 ("depth", Integer("At most this many exec steps from the start"), false),
                 ("filter", String("Node ids ('N3,N10') or a term matched against node names, types, pin names and values"), false),
+                ("format", Enum("Readable flow (default), structured JSON, or legacy text", "flow", "json", "text"), false),
                 ("skip", Integer("Nodes to skip (paging)"), false), ("take", Integer("Nodes to return (default 80)"), false)),
             Run = async (args, _) =>
             {
                 var (viewer, item, graph) = await GraphOfAsync(args);
                 var selection = SelectNodes(args, item, graph);
-                return GraphText.Describe(viewer, graph, item.DisplayName, args.Str("filter", false), Math.Max(0, args.Int("skip", 0)), Math.Clamp(args.Int("take", 80), 1, 400), selection);
+                var filter = args.Str("filter", false);
+                var skip = Math.Max(0, args.Int("skip", 0));
+                var take = Math.Clamp(args.Int("take", 80), 1, 400);
+                return (args.Str("format", false) ?? "flow") switch
+                {
+                    "text" => GraphText.Describe(viewer, graph, item.DisplayName, filter, skip, take, selection),
+                    "json" => GraphText.DescribeJson(viewer, graph, item.DisplayName, filter, skip, take, selection, MaxResult),
+                    _ => GraphText.Describe(viewer, graph, item.DisplayName, filter, skip, take, selection, readable: true),
+                };
             },
         },
         new()

@@ -25,14 +25,8 @@ public static class BlueprintGraphContextFactory
 
     public static BlueprintGraphContext Create(IFileProvider provider, string? mappingsJmapPath)
     {
-        var providers = new List<ISignatureProvider?>
-        {
-            LoadJmap(mappingsJmapPath),
-        };
-
-        var settingsJmap = UserSettings.Default.BlueprintSignatureJmapPath;
-        if (!string.Equals(settingsJmap, mappingsJmapPath, StringComparison.OrdinalIgnoreCase))
-            providers.Add(LoadJmap(settingsJmap));
+        var jmaps = GetJmaps(mappingsJmapPath);
+        var providers = new List<ISignatureProvider?>(jmaps);
 
         if (provider.MappingsForGame is { } mappings)
             providers.Add(new MappingsSignatureProvider(mappings));
@@ -44,14 +38,14 @@ public static class BlueprintGraphContextFactory
             Macros = _macros.Value,
         };
 
-        return new BlueprintGraphContext(new CompositeSignatureProvider(providers), options);
+        return new BlueprintGraphContext(new CompositeSignatureProvider(providers), options) { SignatureJmaps = jmaps };
     }
 
     /// <summary>
     /// True when some jmap provides real function signatures (otherwise all native calls are inferred).
     /// </summary>
     public static bool HasSignatureJmap(string? mappingsJmapPath) =>
-        IsFile(mappingsJmapPath) || IsFile(UserSettings.Default.BlueprintSignatureJmapPath);
+        GetJmaps(mappingsJmapPath).Count > 0;
 
     private static bool IsFile(string? path) => !string.IsNullOrWhiteSpace(path) && File.Exists(path);
 
