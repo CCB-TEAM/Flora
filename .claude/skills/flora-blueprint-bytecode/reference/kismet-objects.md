@@ -73,6 +73,13 @@ The declaration is pending. Use `{"op":"EX_InstanceVariable","Variable":{"path":
 
 Run `validate_edits` before and after changes. It checks the declared fields after reloading the written package. External parent fields and dependent packages still need review. A changed class layout can break game loading even when validation passes. The known incompatible BP_CardFunctions_C draw layout refuses further fields.
 
+To try the declaration without saving, run these checks on a clean blueprint after the example above.
+
+1. Call `kismet_find_symbols` with `{"query":"LastDraw"}`. Check that the pending field belongs to `BP_Example_C`.
+2. Run `validate_edits` and review the class layout notes.
+3. If you added expressions that reference the field, revert those first. Then call `revert_edit` with `{"function":"BP_Example_C","member":"LastDraw"}`.
+4. Run `list_pending_edits` to confirm that the declaration is gone.
+
 ## New locals (`kismet_add_local`)
 
 - `kismet_add_local(function, name, type | like, description)` adds a property to the function's frame (for the event graph, its persistent frame). Types: `int`, `int64`, `float`, `double`, `bool`, `byte`, `name`, `string`, `text`, `object:<class path>`, `class:<meta class path>`, `softobject:<class path>`, `enum:<enum path>`, `struct:<struct path>[@size]` (e.g. `struct:/Script/kards.LibraryCard@40`; the engine takes the real size from the struct when the class loads, flags stay 0 so the frame constructs and destroys it), `array:<type>` (also `array:struct:...`); `like` copies the type, flags and size from an existing property (and is preferred when the package already has one of that type).
