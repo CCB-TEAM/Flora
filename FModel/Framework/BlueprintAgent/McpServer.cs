@@ -222,7 +222,7 @@ public sealed class McpServer
                                        "the same documents are resources flora://guide/<topic>. Workflow: find_assets -> open_blueprint -> list_functions -> get_graph -> " +
                                        "validate_edits on the unchanged blueprint (baseline) -> one edit -> validate_edits -> next edit. Edits stay pending in Flora's viewer until save_blueprint, " +
                                        "and writes the package or the pak without asking. Key rules: prefer graph edits over kismet_*; every property a bytecode object references must be declared " +
-                                       "(kismet_add_local for new locals, out parameters need real storage, never EX_Nothing); event names select the event graph (ExecuteUbergraph_*); " +
+                                       "(kismet_add_local for locals, kismet_add_member for transient instance fields, out parameters need real storage, never EX_Nothing); event names select the event graph (ExecuteUbergraph_*); " +
                                        "check native signatures with jmap_function (jmap_call_template writes a fill-in call); DataTables are edited with open_datatable/dt_* tools, not the blueprint tools; validate_edits reports format and behavior (audit_flow, diff_edits); 'validated' means it builds and decompiles, not that it works in game; ask the user when a request has two readings.",
                 });
             }

@@ -20,6 +20,8 @@ namespace FModel.Framework.BlueprintEditing;
 /// </summary>
 public sealed class LocalDeclaration
 {
+    // For a member the declaration owner is the generated class export.
+    public bool IsMember { get; init; }
     public string FunctionName { get; init; } = "";
     public string Name { get; init; } = "";
 
@@ -44,14 +46,58 @@ public static class KismetLocals
     /// <summary>Whether the package stores properties as FFields (UE 4.25 and later), the only layout locals can be added to.</summary>
     public static bool Supported(UAsset asset) => asset.GetCustomVersion<FCoreObjectVersion>() >= FCoreObjectVersion.FProperties;
 
-    /// <summary>Declares the locals in the package (create mode); returns notes about what was guessed or added.</summary>
+    public static StructExport? ResolveOwner(UAsset asset, LocalDeclaration declaration) =>
+        declaration.IsMember
+            ? asset.Exports.OfType<ClassExport>().SingleOrDefault(c => c.ObjectName.ToString() == declaration.FunctionName)
+            : KismetConstantPatcher.FindFunction(asset, declaration.FunctionName);
+
+    private static void CheckMember(UAsset asset, ClassExport owner, LocalDeclaration d)
+    {
+        if (d.FunctionName != owner.ObjectName.ToString() || owner.LoadedProperties == null)
+            throw new InvalidOperationException("Expected a parsed generated class export.");
+        if (d.Like != null || d.Type is not ("int" or "int64" or "float" or "double" or "bool" or "byte" or "name"))
+            throw new InvalidOperationException("Transient members support int, int64, float, double, bool, byte and name.");
+        if (d.Name.Equals("None", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("None is reserved.");
+        // This cooked class failed to load in the client when a third draw field was appended.
+        // A successful static readback alone cannot establish runtime compatibility.
+        if (d.FunctionName == "BP_CardFunctions_C" &&
+            new[] { "DaybreakConsecutiveDrawCaller", "DaybreakConsecutiveDrawHQ" }.All(n =>
+                owner.LoadedProperties.Any(p => p.Name.ToString().Equals(n, StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidOperationException("Known incompatible BP_CardFunctions_C layout (187). Reuse the existing draw state or add a function local.");
+        var seen = new HashSet<ClassExport>();
+        for (ClassExport? c = owner; c != null; c = c.SuperStruct?.IsExport() == true ? c.SuperStruct.ToExport(asset) as ClassExport : null)
+        {
+            if (!seen.Add(c)) throw new InvalidOperationException("Cycle in the class hierarchy.");
+            if (c.LoadedProperties.Any(p => p.Name.ToString().Equals(d.Name, StringComparison.OrdinalIgnoreCase)) ||
+                asset.Exports.Any(x => x.OuterIndex?.IsExport() == true && x.OuterIndex.ToExport(asset) == c &&
+                    x.ObjectName.ToString().Equals(d.Name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException($"{c.ObjectName} already declares {d.Name}.");
+        }
+    }
+
+    public static void VerifyMembers(UAsset expected, UAsset actual, IEnumerable<LocalDeclaration> declarations)
+    {
+        foreach (var d in declarations.Where(d => d.IsMember).DistinctBy(d => d.FunctionName))
+        {
+            var before = ResolveOwner(expected, d) as ClassExport;
+            var after = ResolveOwner(actual, d) as ClassExport;
+            static string[] Fields(ClassExport c) => c.LoadedProperties.Select(f =>
+                $"{f.Name}|{f.SerializedType}|{f.ElementSize}|{f.ArrayDim}|{f.PropertyFlags}").ToArray();
+            if (before == null || after == null || before.ClassDefaultObject?.Index != after.ClassDefaultObject?.Index ||
+                !Fields(before).SequenceEqual(Fields(after)))
+                throw new InvalidOperationException($"Class layout changed on readback for {d.FunctionName}.");
+        }
+    }
+
+    /// <summary>Declares local variables and transient members in the package (create mode); returns notes about what was guessed or added.</summary>
     public static List<string> Apply(UAsset asset, IReadOnlyCollection<LocalDeclaration> declarations)
     {
         var notes = new List<string>();
         foreach (var declaration in declarations)
         {
-            var function = KismetConstantPatcher.FindFunction(asset, declaration.FunctionName)
-                           ?? throw new InvalidOperationException($"{declaration}: the function has no bytecode in the package.");
+            var function = ResolveOwner(asset, declaration)
+                           ?? throw new InvalidOperationException($"{declaration}: no matching declaration owner in the package.");
             var property = Build(asset, function, declaration, true, notes);
             function.LoadedProperties = [.. function.LoadedProperties, property!];
         }
@@ -67,6 +113,19 @@ public static class KismetLocals
             throw new InvalidOperationException("This package stores properties the pre-4.25 way (UProperty exports); declaring locals is not supported for it.");
         if (string.IsNullOrWhiteSpace(declaration.Name) || declaration.Name.Any(c => !(char.IsLetterOrDigit(c) || c == '_')))
             throw new InvalidOperationException($"'{declaration.Name}' is not a valid variable name (letters, digits and _).");
+        if (declaration.IsMember != (function is ClassExport))
+            throw new InvalidOperationException("A member needs a class owner and a local needs a function owner.");
+        if (function is ClassExport cls)
+        {
+            CheckMember(asset, cls, declaration);
+            notes.Add($"{cls.ObjectName}.{declaration.Name}: transient instance field. Imported parent classes and dependent packages require runtime testing.");
+            if (!create) return null;
+            var field = FromType(new KismetObjects.Builder(asset, true), declaration.Type, "member");
+            Rename(asset, field, declaration.Name);
+            field.PropertyFlags |= EPropertyFlags.CPF_Transient;
+            if (field is FBoolProperty boolean) boolean.Value = false;
+            return field;
+        }
         if (function.LoadedProperties.Any(o => o.Name.ToString().Equals(declaration.Name, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException($"{function.ObjectName} already has a property named {declaration.Name}.");
 

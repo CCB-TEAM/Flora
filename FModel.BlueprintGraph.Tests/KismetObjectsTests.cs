@@ -54,6 +54,58 @@ public class KismetObjectsTests
         return (asset, function);
     }
 
+    private static LocalDeclaration Member(string name, string type = "int", string owner = "BP_Test_C") =>
+        new() { IsMember = true, FunctionName = owner, Name = name, Type = type };
+
+    [Theory]
+    [InlineData("int", 4)]
+    [InlineData("int64", 8)]
+    [InlineData("float", 4)]
+    [InlineData("double", 8)]
+    [InlineData("byte", 1)]
+    [InlineData("bool", 1)]
+    [InlineData("name", 8)]
+    public void MemberCheckAndApply(string type, int bytes)
+    {
+        var (asset, function) = CreateAsset();
+        var owner = (ClassExport)asset.Exports[0];
+        owner.LoadedProperties = [];
+        var declaration = Member("LastDraw", type);
+        int count = asset.GetNameMapIndexList().Count;
+        Assert.Null(KismetLocals.Build(asset, owner, declaration, false, []));
+        Assert.Equal(count, asset.GetNameMapIndexList().Count);
+        Assert.Empty(owner.LoadedProperties);
+        KismetLocals.Apply(asset, [declaration]);
+        var field = Assert.Single(owner.LoadedProperties);
+        Assert.Equal(bytes, field.ElementSize);
+        Assert.True(field.PropertyFlags.HasFlag(EPropertyFlags.CPF_Transient));
+        Assert.Equal(0UL, (ulong)(field.PropertyFlags & (EPropertyFlags.CPF_Parm | EPropertyFlags.CPF_Net | EPropertyFlags.CPF_SaveGame)));
+        Assert.Throws<InvalidOperationException>(() => KismetLocals.Apply(asset, [Member("lastdraw")]));
+        Assert.Throws<InvalidOperationException>(() => KismetLocals.Build(asset, function, declaration, false, []));
+        KismetLocals.VerifyMembers(asset, asset, [declaration]);
+        var other = CreateAsset().Asset;
+        ((ClassExport)other.Exports[0]).LoadedProperties = [];
+        Assert.Throws<InvalidOperationException>(() => KismetLocals.VerifyMembers(asset, other, [declaration]));
+    }
+
+    [Fact]
+    public void MemberRejectsUnsupportedOrConflictingLayout()
+    {
+        var (asset, _) = CreateAsset();
+        var owner = (ClassExport)asset.Exports[0];
+        owner.LoadedProperties = [];
+        Assert.Throws<InvalidOperationException>(() => KismetLocals.Apply(asset, [Member("None")]));
+        Assert.Throws<InvalidOperationException>(() => KismetLocals.Apply(asset, [Member("Bad Name")]));
+        Assert.Throws<InvalidOperationException>(() => KismetLocals.Apply(asset, [Member("Items", "array:int")]));
+        Assert.Throws<InvalidOperationException>(() => KismetLocals.Apply(asset, [Member("Wrong", "int", "DoThing")]));
+        const string bp = "BP_CardFunctions_C";
+        asset.AddNameReference(new FString(bp));
+        owner.ObjectName = FName.FromString(asset, bp);
+        KismetLocals.Apply(asset, [Member("DaybreakConsecutiveDrawCaller", owner: bp), Member("DaybreakConsecutiveDrawHQ", owner: bp)]);
+        Assert.Throws<InvalidOperationException>(() => KismetLocals.Apply(asset, [Member("DaybreakDrawTurn", owner: bp)]));
+        Assert.Equal(2, owner.LoadedProperties.Length);
+    }
+
     private static JToken WithoutOffsets(JToken token)
     {
         var copy = token.DeepClone();
@@ -305,7 +357,9 @@ public class KismetObjectsTests
         LocalDeclaration Make(string name, string type) => new() { FunctionName = "DoThing", Name = name, Type = type };
         Assert.Contains("valid variable name", Assert.Throws<InvalidOperationException>(() => KismetLocals.Build(asset, function, Make("bad name", "int"), false, notes)).Message);
         Assert.Contains("unknown type", Assert.Throws<InvalidOperationException>(() => KismetLocals.Build(asset, function, Make("x", "quaternion"), false, notes)).Message);
-        Assert.Contains("like", Assert.Throws<InvalidOperationException>(() => KismetLocals.Build(asset, function, Make("x", "struct:/Script/CoreUObject.Vector"), false, notes)).Message);
+        // Struct paths are supported now. Invalid size hints must still fail during preflight.
+        Assert.Null(KismetLocals.Build(asset, function, Make("x", "struct:/Script/CoreUObject.Vector"), false, notes));
+        Assert.Contains("size", Assert.Throws<InvalidOperationException>(() => KismetLocals.Build(asset, function, Make("x", "struct:/Script/CoreUObject.Vector@-1"), false, notes)).Message);
         KismetLocals.Apply(asset, [Make("x", "int")]);
         Assert.Contains("already has a property", Assert.Throws<InvalidOperationException>(() => KismetLocals.Build(asset, function, Make("X", "int"), false, notes)).Message);
         // a copy of an existing property's type, flags and size

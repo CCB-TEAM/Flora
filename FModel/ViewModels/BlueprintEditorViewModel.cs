@@ -68,7 +68,7 @@ public class LocalEditEntry : EditEntry
     public override string Summary => $"Declare {Declaration.Name}: {(Declaration.Like != null ? "like " + Declaration.Like.ToString(Newtonsoft.Json.Formatting.None) : Declaration.Type)}" +
                                        (string.IsNullOrWhiteSpace(Declaration.Description) ? "" : $" ({Declaration.Description})");
 
-    public override string Where => $"{FunctionName} (new local)";
+    public override string Where => Declaration.IsMember ? $"{FunctionName} (transient member)" : $"{FunctionName} (new local)";
 }
 
 /// <summary>A bytecode object edit (made by the agent) not saved yet; it has no pin.</summary>
@@ -822,11 +822,11 @@ public class BlueprintEditorViewModel : ViewModel
     {
         if (!await EnsureLoadedAsync())
             return Status;
-        var function = KismetConstantPatcher.FindFunction(Session.Working, declaration.FunctionName);
+        var function = KismetLocals.ResolveOwner(Session.Working, declaration);
         if (function == null)
-            return $"'{declaration.FunctionName}' has no parsed bytecode in the package.";
+            return $"Unknown declaration owner {declaration.FunctionName}.";
         if (Session.Locals.Any(o => o.FunctionName == declaration.FunctionName && o.Name.Equals(declaration.Name, StringComparison.OrdinalIgnoreCase) && o.Name != declaration.Name))
-            return $"A pending local of {declaration.FunctionName} already has the name {declaration.Name} (in another case).";
+            return $"A pending variable of {declaration.FunctionName} already has the name {declaration.Name} (in another case).";
         try
         {
             KismetLocals.Build(Session.Working, function, declaration, false, notes);

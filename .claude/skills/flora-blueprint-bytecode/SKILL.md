@@ -7,6 +7,8 @@ description: Edit compiled Unreal Engine blueprints (Kismet bytecode, class defa
 
 Flora decompiles cooked blueprints into node graphs and can patch their bytecode without recompiling. You never write bytes: you describe a change, Flora checks that the compiled code can express it, lays every offset out again, re-reads the result with a second parser and re-decompiles it. Edits stay **pending** in the blueprint viewer (the user sees them highlighted in the graph and listed under Changes, and can revert any of them) until `save_blueprint`. The built-in agent asks the user before it writes files; over MCP nothing asks, so only save or build when the user asked you to.
 
+For per-instance state across calls, see `kismet_add_member` in the Kismet objects guide. Check layout compatibility before changing a cooked class.
+
 The game itself is the test bench, so a patch that "validates" can still be wrong at runtime. Your job is to make the smallest change that does what the user asked, and to say clearly what it changes.
 
 ## Connecting

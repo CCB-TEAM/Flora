@@ -234,7 +234,7 @@ public sealed class BlueprintEditSession : IDisposable
             LastNotes = [];
             if (_locals.Count > 0)
             {
-                stage = "patch: declare locals";
+                stage = "patch: declare variables";
                 LastNotes = [.. LastNotes, .. KismetLocals.Apply(edited, _locals.Values.ToList())];
             }
             if (_constants.Count > 0 || _wires.Count > 0 || _objects.Count > 0)
@@ -251,6 +251,11 @@ public sealed class BlueprintEditSession : IDisposable
             LastBehavior = BehaviorChecks(edited);
             stage = "verify: write the patched package (UAssetAPI)";
             edited.Write(path);
+            if (_locals.Values.Any(x => x.IsMember))
+            {
+                stage = "verify: class layout";
+                KismetLocals.VerifyMembers(edited, CUE4ParseViewModel.ReadBlueprintAssetLike(Working, path), _locals.Values);
+            }
             stage = "verify: read it back (CUE4Parse)";
             var package = _owner.ReadLegacyPackageFromDisk(Entry, path);
             var exports = package.GetExports().ToList();
@@ -338,7 +343,7 @@ public sealed class BlueprintEditSession : IDisposable
     /// <summary>Functions whose bytecode the pending edits change.</summary>
     public IEnumerable<string> EditedFunctions =>
         _constants.Values.Select(o => o.FunctionName).Concat(_wires.Values.Select(o => o.FunctionName)).Concat(_objects.Values.Select(o => o.FunctionName))
-            .Concat(_locals.Values.Select(o => o.FunctionName)).Distinct(StringComparer.Ordinal);
+            .Concat(_locals.Values.Where(o => !o.IsMember).Select(o => o.FunctionName)).Distinct(StringComparer.Ordinal);
 
     private static BlueprintSaveResult Fail(string stage, string message) => new() { Success = false, Message = $"[{stage}] {message}" };
 

@@ -906,13 +906,23 @@ public static class BlueprintAgentTools
         new()
         {
             Name = "revert_edit",
-            Description = "Reverts one pending edit: a pin value or wire (function + pin), a bytecode object edit (bytecode function + offset + kind) or a declared local (bytecode function + local).",
+            Description = "Reverts one pending edit: a pin value or wire (function + pin), a bytecode object edit (bytecode function + offset + kind) a declared local (bytecode function + local) or a transient member (class export name + member).",
             Access = AgentToolAccess.Edit,
-            InputSchema = Object(("blueprint", BlueprintArg, false), ("function", String("Event/function (pin edits) or bytecode function (object edits, locals)"), true),
+            InputSchema = Object(("blueprint", BlueprintArg, false), ("function", String("Event/function (pin edits), bytecode function (object edits, locals) or class export (members)"), true),
                 ("pin", String("Pin id of a pin or wire edit"), false), ("offset", Integer("Offset of an object edit"), false),
-                ("kind", Enum("Object edit kind", "Replace", "InsertAfter", "Remove"), false), ("local", String("Name of a declared local"), false)),
+                ("kind", Enum("Object edit kind", "Replace", "InsertAfter", "Remove"), false), ("local", String("Name of a declared local"), false), ("member", String("Pending member name, with the class name in function"), false)),
             Run = async (args, _) =>
             {
+                if (args.Str("member", false) is { } member)
+                {
+                    var editor = (await LoadedAsync(args)).Editor;
+                    var owner = args.Str("function");
+                    if (owner.StartsWith("export:", StringComparison.Ordinal)) owner = owner[7..];
+                    if (!editor.Session.Locals.Any(d => d.IsMember && d.FunctionName == owner && d.Name == member) ||
+                        !editor.RevertLocal(owner, member))
+                        throw new AgentToolException($"No pending member {owner}.{member}.");
+                    return $"Dropped {owner}.{member}. Revert its uses before validation.";
+                }
                 if (args.Str("local", false) is { } local)
                 {
                     var localViewer = BlueprintAgentHost.Resolve(args.Str("blueprint", false));
@@ -1174,6 +1184,8 @@ public static class BlueprintAgentTools
                         foreach (var property in properties.Where(o => o.Name.ToString().Contains(query, StringComparison.OrdinalIgnoreCase)))
                             sb.AppendLine($"{{\"path\":[\"{property.Name}\"],\"owner\":\"{exportSymbol}\"}}  ({property.SerializedType} in {export.ObjectName})");
                 }
+                foreach (var d in viewer.Editor.Session.Locals.Where(d => d.IsMember && d.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                    sb.AppendLine($"export:{d.FunctionName} / {d.Name} ({d.Type}, pending transient member)");
                 return sb.Length == 0 ? "Nothing found. A missing import can still be written: \"import:/Script/Module.Class:Function\" adds it." : sb.ToString();
             },
         },
@@ -1205,6 +1217,34 @@ public static class BlueprintAgentTools
             InputSchema = Object(("blueprint", BlueprintArg, false), ("function", BytecodeFunctionArg, true), ("offset", OffsetArg, true), ("token", TokenArg, true),
                 ("description", String("What the change does, for the user"), true)),
             Run = (args, _) => RecordObjectAsync(args, ObjectEditKind.Remove, null),
+        },
+        new()
+        {
+            Name = "kismet_add_member",
+            Description = "Declare a zero-initialized transient instance field on a generated class. Experimental cooked layout change. Use kismet_add_local for per-call state. Check external parent fields and test dependent packages in game. Revert with revert_edit(function=<class>, member=<name>).",
+            Access = AgentToolAccess.ObjectEdit,
+            InputSchema = Object(("blueprint", BlueprintArg, false), ("owner", String("Class export, e.g. export:BP_Example_C"), true),
+                ("name", String("Unique member name"), true),
+                ("type", Enum("Scalar field type", "int", "int64", "float", "double", "bool", "byte", "name"), true),
+                ("description", String("Reason this needs to survive function calls"), true)),
+            Run = async (args, _) =>
+            {
+                var viewer = await LoadedAsync(args);
+                var owner = args.Str("owner").Trim();
+                if (!owner.StartsWith("export:", StringComparison.Ordinal) || owner.Length == 7)
+                    throw new AgentToolException("Use export:<generated class name>.");
+                var declaration = new LocalDeclaration
+                {
+                    IsMember = true, FunctionName = owner[7..], Name = args.Str("name").Trim(),
+                    Type = args.Str("type").Trim(), Description = args.Str("description"),
+                };
+                var notes = new List<string>();
+                if (await viewer.Editor.DeclareLocalAsync(declaration, null, notes) is { } error)
+                    throw new AgentToolException(error);
+                var pointer = new JObject { ["path"] = new JArray(declaration.Name), ["owner"] = owner };
+                return $"Pending transient member {declaration}. EX_InstanceVariable pointer: {pointer.ToString(Formatting.None)}. " +
+                       string.Join(" ", notes);
+            },
         },
         new()
         {

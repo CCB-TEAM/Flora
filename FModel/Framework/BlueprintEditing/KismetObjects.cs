@@ -574,7 +574,7 @@ public static class KismetObjects
             var known = properties.Select(o => o.Name.ToString()).Take(40).ToList();
             throw Error(path, $"'{name}' is not a property of {ownerName}, so the engine couldn't resolve it. " +
                               (known.Count == 0 ? $"{ownerName} declares no properties. " : $"Its properties: {string.Join(", ", known)}. ") +
-                              "Declare a new local first with kismet_add_local.");
+                              "Declare the variable first with kismet_add_local for a function or kismet_add_member for a class.");
         }
 
         #endregion
