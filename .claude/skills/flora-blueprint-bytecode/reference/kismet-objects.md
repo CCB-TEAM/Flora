@@ -59,6 +59,20 @@ L2 edits replace, insert or remove Kismet bytecode as nested JSON objects that m
 
 **Remove a statement**: `kismet_remove_statement`. Removing an assignment leaves its variable with the previous value; removing a `EX_PopExecutionFlow` or `EX_Return` makes execution fall through into whatever follows. Prefer an L1 exec edit when one fits.
 
+## Transient instance fields (`kismet_add_member`)
+
+For state shared across calls on one object, inspect the generated class and its parents with `kismet_find_symbols` and JMap first. Prefer existing fields or the project's state store when possible. For scratch values use `kismet_add_local`.
+
+Example request for `kismet_add_member`
+
+```json
+{"owner":"export:BP_Example_C","name":"LastDraw","type":"int","description":"Remember the last draw on this instance"}
+```
+
+The declaration is pending. Use `{"op":"EX_InstanceVariable","Variable":{"path":["LastDraw"],"owner":"export:BP_Example_C"}}` in an expression. Accepted types are int, int64, byte, bool, float, double and name. Members start at zero, are transient and have no replication or custom CDO default. Use `revert_edit` with `function="BP_Example_C"` and `member="LastDraw"` to drop the declaration. Revert its uses too.
+
+Run `validate_edits` before and after changes. It checks the declared fields after reloading the written package. External parent fields and dependent packages still need review. A changed class layout can break game loading even when validation passes. The known incompatible BP_CardFunctions_C draw layout refuses further fields.
+
 ## New locals (`kismet_add_local`)
 
 - `kismet_add_local(function, name, type | like, description)` adds a property to the function's frame (for the event graph, its persistent frame). Types: `int`, `int64`, `float`, `double`, `bool`, `byte`, `name`, `string`, `text`, `object:<class path>`, `class:<meta class path>`, `softobject:<class path>`, `enum:<enum path>`, `struct:<struct path>[@size]` (e.g. `struct:/Script/kards.LibraryCard@40`; the engine takes the real size from the struct when the class loads, flags stay 0 so the frame constructs and destroys it), `array:<type>` (also `array:struct:...`); `like` copies the type, flags and size from an existing property (and is preferred when the package already has one of that type).
